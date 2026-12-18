@@ -19,14 +19,25 @@ jobs:
     # Release metadata and static cask validation do not require a Mac.
     runs-on: ubuntu-24.04
     steps:
+      - name: Check upstream EmbeddingGemma regression
+        id: upstream-issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          resolved="$(gh api /repos/jundot/omlx/issues/6612 \
+            --jq '.state == "closed" and .state_reason == "completed"')"
+          printf 'resolved=%s\n' "$resolved" >>"$GITHUB_OUTPUT"
+
       - name: Set up Homebrew
         id: set-up-homebrew
+        if: steps.upstream-issue.outputs.resolved == 'true'
         uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
         with:
           token: ${{ github.token }}
 
       - name: Resolve latest stable oMLX DMG
         id: release
+        if: steps.upstream-issue.outputs.resolved == 'true'
         working-directory: ${{ steps.set-up-homebrew.outputs.repository-path }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,6 +55,9 @@ jobs:
               next unless match
 
               version = match[1]
+              # Keep releases affected by issue #6612 excluded after it closes.
+              next if %w[0.8.6 0.8.7].include?(version)
+
               asset = candidate["assets"].find do |item|
                 item["name"] == "oMLX-#{version}-macos26-27.dmg"
               end
@@ -157,12 +171,15 @@ jobs:
         if: always()
         env:
           JOB_STATUS: ${{ job.status }}
+          ISSUE_RESOLVED: ${{ steps.upstream-issue.outputs.resolved }}
           CURRENT: ${{ steps.release.outputs.update }}
           EXISTING_PR: ${{ steps.existing-pr.outputs.url }}
           VERSION: ${{ steps.release.outputs.version }}
         run: |
           if [[ "$JOB_STATUS" != "success" ]]; then
             echo "oMLX bump failed; see the workflow logs." >>"$GITHUB_STEP_SUMMARY"
+          elif [[ "$ISSUE_RESOLVED" != "true" ]]; then
+            echo "oMLX bumps are paused until [upstream issue #6612](https://github.com/jundot/omlx/issues/6612) is closed as completed." >>"$GITHUB_STEP_SUMMARY"
           elif [[ "$CURRENT" != "true" ]]; then
             echo "oMLX is already current at ${VERSION}." >>"$GITHUB_STEP_SUMMARY"
           elif [[ -n "$EXISTING_PR" ]]; then
