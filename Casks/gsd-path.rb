@@ -1,9 +1,9 @@
 cask "gsd-path" do
   arch arm: "aarch64", intel: "x64"
 
-  version "0.1.3"
-  sha256 arm:   "b87d1789114d1da40a1b3113e548e06cc2cfbf0ef8e6a434856b0470d3dbb633",
-         intel: "beb8bde4aabccdb70ba7516075893e651fad097dbd1040fca2584ed8dec74385"
+  version "0.1.4"
+  sha256 arm:   "87809db8632eb9d10fb3e045d674dc59aaff9f421ea3304647951c6d2f2de5e4",
+         intel: "c2c2935de0c766cc2ca2ce0335252a7ef76668a7674ecb82104b98b34c64f46b"
 
   url "https://github.com/open-gsd/gsd-path/releases/download/app-v#{version}/OpenGSD.Path_#{version}_#{arch}.dmg"
   name "OpenGSD Path"
