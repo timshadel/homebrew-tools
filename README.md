@@ -60,6 +60,18 @@ OpenClaw exec secrets provider backed by the official 1Password Go SDK. Supports
 brew install --cask openclaw-1p-sdk-resolver
 ```
 
+### `tiinyos`
+
+TiinyOS desktop client for Tiiny Pocket, available for Apple Silicon and Intel Macs.
+
+```bash
+brew install --cask timshadel/tools/tiinyos
+```
+
+If Homebrew prompts for trust, run `brew trust --cask timshadel/tools/tiinyos` before installing.
+
+The **Bump TiinyOS cask** workflow checks the [TiinyOS Updates page](https://help.tiiny.ai/#/updates) daily and can also run manually. For a newer desktop release, it verifies both installer signatures and opens a pull request with the version and both SHA-256 hashes. Follow the vendor's instructions to update the Tiiny Pocket service.
+
 ## Currently UPS monitor (formula)
 
 Currently is a UPS monitoring daemon exposing NUT, REST, Prometheus and SNMP.
