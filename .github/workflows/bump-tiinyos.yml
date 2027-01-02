@@ -1,0 +1,139 @@
+name: Bump TiinyOS cask
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "47 6 * * *"
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: bump-tiinyos
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    runs-on: macos-26
+    steps:
+      - name: Set up Homebrew
+        id: set-up-homebrew
+        uses: Homebrew/actions/setup-homebrew@e99025eb970cfa124b8284a35463d87426917478 # 2026.09.28.1
+        with:
+          token: ${{ github.token }}
+
+      - name: Check the latest TiinyOS desktop release
+        id: release
+        working-directory: ${{ steps.set-up-homebrew.outputs.repository-path }}
+        run: |
+          brew trust --cask timshadel/tools/tiinyos
+          release="$(brew livecheck --cask --json timshadel/tools/tiinyos)"
+          version="$(jq -er '.[0].version.latest | strings | select(test("^[0-9]+(\\.[0-9]+)+$"))' <<<"$release")"
+          update="$(jq -er '.[0].version.outdated | booleans | tostring' <<<"$release")"
+          printf 'version=%s\nupdate=%s\n' "$version" "$update" >>"$GITHUB_OUTPUT"
+          if [[ "$update" == "false" ]]; then
+            current="$(jq -er '.[0].version.current' <<<"$release")"
+            echo "TiinyOS cask: $current. Latest upstream: $version." >>"$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Check for an open bump pull request
+        if: steps.release.outputs.update == 'true'
+        id: pull-request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          branch="bump-tiinyos-$VERSION"
+          url="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --state open --json url --jq '.[0].url // empty')"
+          printf 'branch=%s\nurl=%s\n' "$branch" "$url" >>"$GITHUB_OUTPUT"
+
+      - name: Download, verify, and hash both installers
+        if: steps.release.outputs.update == 'true' && steps.pull-request.outputs.url == ''
+        id: installers
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          for arch in arm64 amd64; do
+            filename="tiinyos-$VERSION-macos-$arch.pkg"
+            package="$RUNNER_TEMP/$filename"
+            curl --fail --silent --show-error --location --retry 3 --max-time 300 \
+              "https://files.tiinycdn.com/update/blobs/$filename" --output "$package"
+            signature="$(pkgutil --check-signature "$package")"
+            if [[ "$signature" != *"signed by a developer certificate issued by Apple for distribution"* ||
+                  "$signature" != *"Developer ID Installer: TIINY AI INC (UFXWCR59YG)"* ]]; then
+              echo "Unexpected installer signature for $filename" >&2
+              exit 1
+            fi
+            hash="$(shasum -a 256 "$package" | awk '{print $1}')"
+            printf '%s_sha256=%s\n' "$arch" "$hash" >>"$GITHUB_OUTPUT"
+          done
+
+      - name: Update and validate the cask
+        if: steps.release.outputs.update == 'true' && steps.pull-request.outputs.url == ''
+        working-directory: ${{ steps.set-up-homebrew.outputs.repository-path }}
+        env:
+          ARM_SHA256: ${{ steps.installers.outputs.arm64_sha256 }}
+          INTEL_SHA256: ${{ steps.installers.outputs.amd64_sha256 }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          ruby -e '
+            path = "Casks/tiinyos.rb"
+            contents = File.read(path)
+            replacements = {
+              /^(  version ")[^"]+(")$/ => ENV.fetch("VERSION"),
+              /^(  sha256 arm:   ")[0-9a-f]{64}(",)$/ => ENV.fetch("ARM_SHA256"),
+              /^(         intel: ")[0-9a-f]{64}(")$/ => ENV.fetch("INTEL_SHA256"),
+            }
+            replacements.each do |pattern, value|
+              abort "Expected exactly one match for #{pattern}" unless contents.scan(pattern).length == 1
+
+              contents.sub!(pattern) { "#{Regexp.last_match(1)}#{value}#{Regexp.last_match(2)}" }
+            end
+            File.write(path, contents)
+          '
+          brew style Casks/tiinyos.rb
+          brew audit --cask --strict --os=tahoe --arch=all timshadel/tools/tiinyos
+
+      - name: Commit and open pull request
+        if: steps.release.outputs.update == 'true' && steps.pull-request.outputs.url == ''
+        working-directory: ${{ steps.set-up-homebrew.outputs.repository-path }}
+        env:
+          BRANCH: ${{ steps.pull-request.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          remote_branch="$(git ls-remote --heads origin "refs/heads/$BRANCH")"
+          if [[ -z "$remote_branch" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git switch -c "$BRANCH"
+            git add Casks/tiinyos.rb
+            git commit -m "tiinyos $VERSION"
+            git push origin "$BRANCH"
+          else
+            # A successful push can precede a failed GitHub API call.
+            git fetch origin "refs/heads/$BRANCH"
+            base="$(git merge-base HEAD FETCH_HEAD)"
+            git diff --exit-code FETCH_HEAD -- Casks/tiinyos.rb
+            git diff --exit-code "$base" FETCH_HEAD -- . ':(exclude)Casks/tiinyos.rb'
+          fi
+
+          url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "tiinyos $VERSION" \
+            --body "Updates TiinyOS to $VERSION with SHA-256 hashes for both signed macOS installers.")"
+          echo "$url" >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Ensure tap tests are dispatched
+        if: steps.release.outputs.update == 'true'
+        env:
+          BRANCH: ${{ steps.pull-request.outputs.branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow tests.yml --branch "$BRANCH" \
+            --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [[ -z "$run" ]]; then
+            gh workflow run tests.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH"
+          fi
